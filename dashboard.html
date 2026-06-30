@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="fr">
 <head>
 <meta charset="UTF-8">
@@ -183,9 +183,351 @@
 
 </div>
 
-<script src="../shared/sync-config.js"></script>
-<script src="../shared/state.seed.js"></script>
-<script src="../shared/sync.js"></script>
+<script>
+// ═══════════════════════════════════════════════════════════
+// CONFIGURATION DE SYNCHRONISATION — Le Voile et les Tisserands
+// ═══════════════════════════════════════════════════════════
+//
+// Deux modes disponibles :
+//
+// 'local'   → Démo / test sur la même machine (BroadcastChannel + localStorage).
+//             Fonctionne entre plusieurs onglets du même navigateur, PAS entre
+//             appareils différents. Aucune configuration requise.
+//
+// 'firebase'→ Temps réel entre tous les appareils (téléphones joueurs + PC MJ).
+//             Nécessite un projet Firebase (gratuit) :
+//             1. Aller sur https://console.firebase.google.com
+//             2. Créer un projet → Activer "Realtime Database" (mode test)
+//             3. Copier la config ci-dessous (Paramètres du projet > Général > Vos applications > Config SDK)
+//
+// Pour passer en mode réel : changer MODE en 'firebase' et remplir firebaseConfig.
+
+window.SYNC_CONFIG = {
+  mode: 'firebase', // 'local' ou 'firebase'
+
+  firebaseConfig: {
+    apiKey: "AIzaSyBMfgW_zAIb1M5aURZI2cCYtWpmk2O_Jr4",
+    authDomain: "grand-jeu-3d858.firebaseapp.com",
+    databaseURL: "https://grand-jeu-3d858-default-rtdb.europe-west1.firebasedatabase.app",
+    projectId: "grand-jeu-3d858",
+    storageBucket: "grand-jeu-3d858.firebasestorage.app",
+    messagingSenderId: "79034686226",
+    appId: "1:79034686226:web:8b1cfba7eac64daa4b71cb",
+  },
+
+  // Clé racine dans la base de données (utile si plusieurs parties/tests en parallèle)
+  gameId: "voile-tisserands-partie-1",
+};
+
+// ═══════════════════════════════════════════════════════════
+// ÉTAT INITIAL DE DÉMO — Le Voile et les Tisserands
+// ═══════════════════════════════════════════════════════════
+// Ce fichier décrit la forme complète de l'état de partie.
+// Il sert à initialiser la base (locale ou Firebase) au premier lancement.
+
+window.STATE_SEED = {
+  meta: {
+    phase: 1,
+    phaseLabel: "Phase I — Le Premier Voile",
+    epreuveActive: "L'Épreuve du Nord : 1 contre 3",
+    updatedAt: Date.now(),
+  },
+
+  poles: {
+    nord: "p1",
+    sud: "p2",
+    est: "p3",
+    ouest: "p4",
+  },
+
+  players: {
+    p1: {
+      id: "p1",
+      name: "Architecte Kael",
+      domaine: "Domaine de la Pierre",
+      color: "#C9A84C",
+      avatar: "K",
+      identity: "Fidèle",
+      fragments: 3,
+      fragmentsTarget: 5,
+      memoirsUnlocked: 1,
+      memoirsTotal: 4,
+      status: "actif",
+      notifications: [],
+    },
+    p2: {
+      id: "p2",
+      name: "Architecte Lyra",
+      domaine: "Domaine du Sel",
+      color: "#34D399",
+      avatar: "L",
+      identity: "Traître",
+      fragments: 4,
+      fragmentsTarget: 5,
+      memoirsUnlocked: 2,
+      memoirsTotal: 4,
+      status: "actif",
+      notifications: [],
+    },
+    p3: {
+      id: "p3",
+      name: "Architecte Soren",
+      domaine: "Domaine de la Cendre",
+      color: "#A78BFA",
+      avatar: "S",
+      identity: "Fidèle",
+      fragments: 2,
+      fragmentsTarget: 5,
+      memoirsUnlocked: 0,
+      memoirsTotal: 4,
+      status: "actif",
+      notifications: [],
+    },
+    p4: {
+      id: "p4",
+      name: "Architecte Mira",
+      domaine: "Domaine du Verre",
+      color: "#F87171",
+      avatar: "M",
+      identity: "Fidèle",
+      fragments: 1,
+      fragmentsTarget: 5,
+      memoirsUnlocked: 1,
+      memoirsTotal: 4,
+      status: "actif",
+      notifications: [],
+    },
+  },
+
+  dilemma: {
+    active: true,
+    target: "p2",
+    text: "Un murmure du Voile t'offre un choix...",
+    optionA: { label: "1 fragment maintenant", value: 1 },
+    optionB: { label: "2 fragments si le Nord perd l'épreuve", value: 2 },
+    resolved: false,
+    choice: null,
+  },
+
+  exchanges: [
+    {
+      id: "ex1",
+      from: "p3",
+      to: "p4",
+      fragmentsOffered: 1,
+      status: "pending",
+      createdAt: Date.now(),
+    },
+  ],
+
+  poleEffects: {
+    nord: "Isolé dans une épreuve 1 contre 3 face aux trois autres Architectes.",
+    sud: "Reçoit un dilemme secret en début de phase, à résoudre seul·e.",
+    est: "Choisit un partenaire d'échange et peut lui transmettre des fragments.",
+    ouest: "Choisit un partenaire d'échange et peut lui transmettre des fragments.",
+  },
+};
+
+// ═══════════════════════════════════════════════════════════
+// GameSync — couche d'abstraction de synchronisation temps réel
+// Le Voile et les Tisserands
+// ═══════════════════════════════════════════════════════════
+//
+// Expose un objet global `GameSync` avec :
+//   GameSync.init()                  → initialise la connexion (async)
+//   GameSync.getState()              → renvoie l'état complet courant (objet JS)
+//   GameSync.onState(callback)       → callback(state) appelé à chaque changement
+//   GameSync.update(partialOrFn)     → fusionne un patch partiel dans l'état,
+//                                       ou applique une fonction (state)=>newState
+//   GameSync.set(path, value)        → écrit une valeur à un chemin précis
+//                                       (ex: "players.p1.fragments")
+//
+// Deux implémentations selon SYNC_CONFIG.mode : 'local' ou 'firebase'.
+
+(function () {
+  const CONFIG = window.SYNC_CONFIG || { mode: "local", gameId: "default" };
+  const STORAGE_KEY = `voile-state-${CONFIG.gameId || "default"}`;
+
+  let currentState = null;
+  let listeners = [];
+
+  function deepClone(obj) {
+    return JSON.parse(JSON.stringify(obj));
+  }
+
+  function notify() {
+    listeners.forEach((cb) => {
+      try { cb(deepClone(currentState)); } catch (e) { console.error("GameSync listener error", e); }
+    });
+  }
+
+  function setAtPath(obj, path, value) {
+    const parts = path.split(".");
+    let cur = obj;
+    for (let i = 0; i < parts.length - 1; i++) {
+      if (cur[parts[i]] === undefined) cur[parts[i]] = {};
+      cur = cur[parts[i]];
+    }
+    cur[parts[parts.length - 1]] = value;
+  }
+
+  function deepMerge(target, patch) {
+    for (const key of Object.keys(patch)) {
+      if (
+        patch[key] && typeof patch[key] === "object" && !Array.isArray(patch[key]) &&
+        target[key] && typeof target[key] === "object" && !Array.isArray(target[key])
+      ) {
+        deepMerge(target[key], patch[key]);
+      } else {
+        target[key] = patch[key];
+      }
+    }
+    return target;
+  }
+
+  // ─────────────────────────────────────────────
+  // MODE LOCAL — BroadcastChannel + localStorage
+  // ─────────────────────────────────────────────
+  const LocalBackend = {
+    channel: null,
+
+    async init() {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        currentState = JSON.parse(saved);
+      } else {
+        currentState = deepClone(window.STATE_SEED);
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(currentState));
+      }
+
+      this.channel = new BroadcastChannel(STORAGE_KEY);
+      this.channel.onmessage = (ev) => {
+        currentState = ev.data;
+        notify();
+      };
+
+      // Filet de sécurité : si un autre onglet a écrit pendant que celui-ci
+      // était inactif, le storage event rattrape la synchro.
+      window.addEventListener("storage", (ev) => {
+        if (ev.key === STORAGE_KEY && ev.newValue) {
+          currentState = JSON.parse(ev.newValue);
+          notify();
+        }
+      });
+
+      notify();
+    },
+
+    persistAndBroadcast() {
+      currentState.meta.updatedAt = Date.now();
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(currentState));
+      this.channel.postMessage(currentState);
+      notify();
+    },
+
+    update(partialOrFn) {
+      if (typeof partialOrFn === "function") {
+        currentState = partialOrFn(deepClone(currentState));
+      } else {
+        deepMerge(currentState, partialOrFn);
+      }
+      this.persistAndBroadcast();
+    },
+
+    set(path, value) {
+      setAtPath(currentState, path, value);
+      this.persistAndBroadcast();
+    },
+  };
+
+  // ─────────────────────────────────────────────
+  // MODE FIREBASE — Realtime Database
+  // ─────────────────────────────────────────────
+  const FirebaseBackend = {
+    dbRef: null,
+
+    async init() {
+      await this._loadSdk();
+      const app = firebase.initializeApp(CONFIG.firebaseConfig);
+      const db = firebase.database(app);
+      this.dbRef = db.ref(`games/${CONFIG.gameId || "default"}`);
+
+      const snap = await this.dbRef.get();
+      if (!snap.exists()) {
+        currentState = deepClone(window.STATE_SEED);
+        await this.dbRef.set(currentState);
+      } else {
+        currentState = snap.val();
+      }
+
+      this.dbRef.on("value", (snapshot) => {
+        const val = snapshot.val();
+        if (val) {
+          currentState = val;
+          notify();
+        }
+      });
+    },
+
+    _loadSdk() {
+      return new Promise((resolve, reject) => {
+        if (window.firebase && window.firebase.database) return resolve();
+        const s1 = document.createElement("script");
+        s1.src = "https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js";
+        s1.onload = () => {
+          const s2 = document.createElement("script");
+          s2.src = "https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js";
+          s2.onload = resolve;
+          s2.onerror = reject;
+          document.head.appendChild(s2);
+        };
+        s1.onerror = reject;
+        document.head.appendChild(s1);
+      });
+    },
+
+    update(partialOrFn) {
+      if (typeof partialOrFn === "function") {
+        currentState = partialOrFn(deepClone(currentState));
+      } else {
+        deepMerge(currentState, partialOrFn);
+      }
+      currentState.meta.updatedAt = Date.now();
+      this.dbRef.set(currentState);
+    },
+
+    set(path, value) {
+      currentState.meta.updatedAt = Date.now();
+      this.dbRef.child(path.replace(/\./g, "/")).set(value);
+      this.dbRef.child("meta/updatedAt").set(currentState.meta.updatedAt);
+    },
+  };
+
+  const backend = CONFIG.mode === "firebase" ? FirebaseBackend : LocalBackend;
+
+  window.GameSync = {
+    async init() {
+      await backend.init();
+    },
+    getState() {
+      return deepClone(currentState);
+    },
+    onState(cb) {
+      listeners.push(cb);
+      if (currentState) cb(deepClone(currentState));
+    },
+    update(partialOrFn) {
+      backend.update(partialOrFn);
+    },
+    set(path, value) {
+      backend.set(path, value);
+    },
+  };
+})();
+
+</script>
+
+
 <script>
   const PLAYER_IDS = ["p1","p2","p3","p4"];
   const POLE_KEYS = ["nord","sud","est","ouest"];
